@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from tools.clarify_tool import strip_recommended
+
 logger = logging.getLogger(__name__)
 
 
@@ -146,7 +148,6 @@ def get_pending_for_session(session_key: str, *, include_choice_prompts: bool = 
 def _match_label(text: str, choices: list[str]) -> Optional[str]:
     """Stripped choice text matching ``text`` case-insensitively, ignoring the '(Recommended)'
     suffix the first choice carries by the time it reaches adapters; None if no match."""
-    from tools.clarify_tool import strip_recommended
     wanted = strip_recommended(text).casefold()
     for choice in choices:
         if strip_recommended(str(choice)).casefold() == wanted:
@@ -173,7 +174,8 @@ def _is_int(text: str) -> bool:
 def _selection_attempt_tokens(text: str, choices: Optional[list[str]] = None) -> Optional[list[str]]:
     """Tokens when ``text`` looks like a typed selection (bare int, comma list,
     all-numeric space list); None for free prose so the gateway can release the
-    clarify. Comma-list labels may span up to the longest choice's word count."""
+    clarify. In a comma list every token must be a number, a choice, or a plausible misspelling of
+    one (as many words as some choice, no question mark): "prod, why?" is a question, not a pick."""
     stripped = str(text).strip()
     if not stripped:
         return None
@@ -183,8 +185,13 @@ def _selection_attempt_tokens(text: str, choices: Optional[list[str]] = None) ->
         return [stripped] if digits.isdigit() or _is_int(stripped) else None
     if "," not in stripped or not tokens:
         return tokens or None
-    max_words = max(1, max((len(str(c).split()) for c in choices or []), default=1))
-    return tokens if all(t.isdigit() or len(t.split()) <= max_words for t in tokens) else None
+    labels = [str(c) for c in choices or []]
+    sizes = {len(strip_recommended(label).split()) for label in labels}
+
+    def names_a_choice(token: str) -> bool:
+        return (token.isdigit() or _match_label(token, labels) is not None
+                or (len(token.split()) in sizes and not token.endswith("?")))
+    return tokens if all(names_a_choice(t) for t in tokens) else None
 
 
 def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple[Optional[str], Optional[str]]:
